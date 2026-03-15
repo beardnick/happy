@@ -9,15 +9,11 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { Credentials, readSettings } from '@/persistence';
 import { initialMachineMetadata } from '@/daemon/run';
-import { configuration } from '@/configuration';
-import packageJson from '../../package.json';
-import os from 'node:os';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { projectPath } from '@/projectPath';
-import { resolve, join } from 'node:path';
+import { join } from 'node:path';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
-import fs from 'node:fs';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { MessageBuffer } from "@/ui/ink/messageBuffer";
 import { CodexDisplay } from "@/ui/ink/CodexDisplay";
@@ -33,6 +29,7 @@ import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { resolveCodexExecutionPolicy } from './executionPolicy';
 import { mapCodexMcpMessageToSessionEnvelopes, mapCodexProcessorMessageToSessionEnvelopes } from './utils/sessionProtocolMapper';
+import { findCodexResumeFileBySessionId, getCodexSessionsRoot, resolveCodexResumeFile, type CodexResumeIntent } from './utils/resume';
 
 type ReadyEventOptions = {
     pending: unknown;
@@ -69,6 +66,7 @@ export async function runCodex(opts: {
     credentials: Credentials;
     startedBy?: 'daemon' | 'terminal';
     noSandbox?: boolean;
+    resume?: CodexResumeIntent;
 }): Promise<void> {
     // Use shared PermissionMode type for cross-agent compatibility
     type PermissionMode = import('@/api/types').PermissionMode;
@@ -363,47 +361,14 @@ export async function runCodex(opts: {
 
     const client = new CodexMcpClient(sandboxConfig);
 
-    // Helper: find Codex session transcript for a given sessionId
-    function findCodexResumeFile(sessionId: string | null): string | null {
-        if (!sessionId) return null;
-        try {
-            const codexHomeDir = process.env.CODEX_HOME || join(os.homedir(), '.codex');
-            const rootDir = join(codexHomeDir, 'sessions');
-
-            // Recursively collect all files under the sessions directory
-            function collectFilesRecursive(dir: string, acc: string[] = []): string[] {
-                let entries: fs.Dirent[];
-                try {
-                    entries = fs.readdirSync(dir, { withFileTypes: true });
-                } catch {
-                    return acc;
-                }
-                for (const entry of entries) {
-                    const full = join(dir, entry.name);
-                    if (entry.isDirectory()) {
-                        collectFilesRecursive(full, acc);
-                    } else if (entry.isFile()) {
-                        acc.push(full);
-                    }
-                }
-                return acc;
-            }
-
-            const candidates = collectFilesRecursive(rootDir)
-                .filter(full => full.endsWith(`-${sessionId}.jsonl`))
-                .filter(full => {
-                    try { return fs.statSync(full).isFile(); } catch { return false; }
-                })
-                .sort((a, b) => {
-                    const sa = fs.statSync(a).mtimeMs;
-                    const sb = fs.statSync(b).mtimeMs;
-                    return sb - sa; // newest first
-                });
-            return candidates[0] || null;
-        } catch {
-            return null;
-        }
+    const startupResumeFile = resolveCodexResumeFile(opts.resume);
+    if (opts.resume && !startupResumeFile) {
+        const intentDescription = opts.resume.mode === 'last'
+            ? 'the latest Codex session'
+            : `Codex session ${opts.resume.sessionId}`;
+        throw new Error(`Could not find a saved transcript for ${intentDescription} under ${getCodexSessionsRoot()}.`);
     }
+
     permissionHandler = new CodexPermissionHandler(session);
     const reasoningProcessor = new ReasoningProcessor((message) => {
         const envelopes = mapCodexProcessorMessageToSessionEnvelopes(message, { currentTurnId });
@@ -543,6 +508,7 @@ export async function runCodex(opts: {
         let pending: { message: string; mode: EnhancedMode; isolate: boolean; hash: string } | null = null;
         // If we restart (e.g., mode change), use this to carry a resume file
         let nextExperimentalResume: string | null = null;
+        let explicitStartupResume = startupResumeFile;
 
         while (!shouldExit) {
             logActiveHandles('loop-top');
@@ -578,7 +544,7 @@ export async function runCodex(opts: {
                 // Capture previous sessionId and try to find its transcript to resume
                 try {
                     const prevSessionId = client.getSessionId();
-                    nextExperimentalResume = findCodexResumeFile(prevSessionId);
+                    nextExperimentalResume = prevSessionId ? findCodexResumeFileBySessionId(prevSessionId) : null;
                     if (nextExperimentalResume) {
                         logger.debug(`[Codex] Found resume file for session ${prevSessionId}: ${nextExperimentalResume}`);
                         messageBuffer.addMessage('Resuming previous context…', 'status');
@@ -628,14 +594,21 @@ export async function runCodex(opts: {
                     let resumeFile: string | null = null;
                     
                     // Priority 1: Explicit resume file from mode change
-                    if (nextExperimentalResume) {
+                    if (explicitStartupResume) {
+                        resumeFile = explicitStartupResume;
+                        explicitStartupResume = null;
+                        logger.debug('[Codex] Using resume file from CLI request:', resumeFile);
+                        messageBuffer.addMessage('Resuming previous Codex context...', 'status');
+                    }
+                    // Priority 2: Explicit resume file from mode change
+                    else if (nextExperimentalResume) {
                         resumeFile = nextExperimentalResume;
                         nextExperimentalResume = null; // consume once
                         logger.debug('[Codex] Using resume file from mode change:', resumeFile);
                     }
-                    // Priority 2: Resume from stored abort session
+                    // Priority 3: Resume from stored abort session
                     else if (storedSessionIdForResume) {
-                        const abortResumeFile = findCodexResumeFile(storedSessionIdForResume);
+                        const abortResumeFile = findCodexResumeFileBySessionId(storedSessionIdForResume);
                         if (abortResumeFile) {
                             resumeFile = abortResumeFile;
                             logger.debug('[Codex] Using resume file from aborted session:', resumeFile);

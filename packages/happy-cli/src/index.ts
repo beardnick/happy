@@ -30,6 +30,7 @@ import { spawnHappyCLI } from './utils/spawnHappyCLI'
 import { claudeCliPath } from './claude/claudeLocal'
 import { execFileSync } from 'node:child_process'
 import { extractNoSandboxFlag } from './utils/sandboxFlags'
+import { extractCodexResumeIntent } from './codex/utils/resume'
 
 
 (async () => {
@@ -105,16 +106,22 @@ import { extractNoSandboxFlag } from './utils/sandboxFlags'
       // Parse startedBy argument
       let startedBy: 'daemon' | 'terminal' | undefined = undefined;
       const codexArgs = extractNoSandboxFlag(args.slice(1));
-      for (let i = 0; i < codexArgs.args.length; i++) {
-        if (codexArgs.args[i] === '--started-by') {
-          startedBy = codexArgs.args[++i] as 'daemon' | 'terminal';
+      const parsedResume = extractCodexResumeIntent(codexArgs.args);
+      for (let i = 0; i < parsedResume.args.length; i++) {
+        if (parsedResume.args[i] === '--started-by') {
+          startedBy = parsedResume.args[++i] as 'daemon' | 'terminal';
         }
       }
       
       const {
         credentials
       } = await authAndSetupMachineIfNeeded();
-      await runCodex({credentials, startedBy, noSandbox: codexArgs.noSandbox});
+      await runCodex({
+        credentials,
+        startedBy,
+        noSandbox: codexArgs.noSandbox,
+        resume: parsedResume.resume,
+      });
       // Do not force exit here; allow instrumentation to show lingering handles
     } catch (error) {
       console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
@@ -633,6 +640,7 @@ ${chalk.bold('Usage:')}
   happy [options]         Start Claude with mobile control
   happy auth              Manage authentication
   happy codex             Start Codex mode
+  happy codex resume      Resume the latest or a specific Codex session
   happy gemini            Start Gemini mode (ACP)
   happy acp               Start a generic ACP-compatible agent
   happy connect           Connect AI vendor API keys
@@ -652,6 +660,11 @@ ${chalk.bold('Examples:')}
   happy --js-runtime bun   Use bun instead of node to spawn Claude Code
   happy --claude-env ANTHROPIC_BASE_URL=http://127.0.0.1:3456
                            Use a custom API endpoint (e.g., claude-code-router)
+  happy codex --resume     Resume the latest Codex session
+  happy codex --resume <session-id>
+                           Resume a specific Codex session
+  happy codex resume --last
+                           Resume the latest Codex session
   happy acp gemini         Start Gemini via generic ACP runner
   happy acp -- opencode --acp
                            Start a custom ACP command
