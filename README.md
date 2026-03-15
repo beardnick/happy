@@ -67,6 +67,9 @@ happy
 # Use: happy codex
 
 happy codex
+happy codex --resume
+happy codex --resume <session-id>
+happy codex resume --last
 
 ```
 

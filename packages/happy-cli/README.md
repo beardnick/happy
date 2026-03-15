@@ -56,6 +56,7 @@ happy connect gemini
 - `happy` – Start Claude Code session (default)
 - `happy gemini` – Start Gemini CLI session
 - `happy codex` – Start Codex mode
+- `happy codex --resume [session-id]` – Resume the latest or a specific Codex session
 - `happy acp` – Start a generic ACP-compatible agent
 
 ### Utility Commands
@@ -74,6 +75,15 @@ happy connect gemini     # Authenticate with Google for Gemini
 happy connect claude     # Authenticate with Anthropic
 happy connect codex      # Authenticate with OpenAI
 happy connect status     # Show connection status for all vendors
+```
+
+### Codex Resume Behavior
+
+```bash
+happy codex                       # Start a fresh Codex session
+happy codex --resume             # Resume the latest Codex session
+happy codex --resume <session-id> # Resume a specific Codex session
+happy codex resume --last        # Resume the latest Codex session
 ```
 
 ### Gemini Subcommands
