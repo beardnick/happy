@@ -139,7 +139,11 @@ function mergeResumeIntent(
         return next;
     }
 
-    if (current.mode === next.mode && (current.mode === 'last' || current.sessionId === next.sessionId)) {
+    if (current.mode === 'last' && next.mode === 'last') {
+        return current;
+    }
+
+    if (current.mode === 'session' && next.mode === 'session' && current.sessionId === next.sessionId) {
         return current;
     }
 
